@@ -567,27 +567,3 @@ legend {
     display: none;
   }
 }
-
-.night-alarm {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  max-width: 944px;
-  margin: 20px auto 0;
-  background: #eaeedb;
-}
-.night-alarm h2 {
-  font-size: 26px;
-  margin-top: 0;
-}
-.night-alarm .primary {
-  margin: 0;
-  flex-shrink: 0;
-}
-@media (max-width: 680px) {
-  .night-alarm {
-    margin: 16px;
-    flex-wrap: wrap;
-  }
-}

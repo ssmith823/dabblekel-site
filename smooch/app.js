@@ -28,8 +28,12 @@ let recorder,
   incomingURL,
   promptIndex = 0,
   revision = 0;
-let tailored = null,
-  tailoredKey = null;
+let composingBackup = false;
+const backupLines = [
+  "Morning, sleepyhead. Did you sleep well?",
+  "Hey, it’s me. I hope today treats you well.",
+];
+
 let sound,
   armed = false,
   seenTurn,
@@ -63,121 +67,6 @@ const wakePlayer = new Audio();
 wakePlayer.id = "incoming";
 wakePlayer.controls = true;
 wakePlayer.setAttribute("aria-label", "Incoming voice note");
-// Keep the same media element from the bedtime tap through the scheduled ring.
-const nightPlayer = new Audio("./chime.mp3");
-nightPlayer.preload = "auto";
-let nightAt = null,
-  nightTimer = null,
-  ringing = false,
-  screenLock = null,
-  pickedUpAt = null;
-
-function showNightStatus() {
-  if (!state || state.demo) return;
-  const panel = $("nightAlarm");
-  panel.hidden = !(ringing || state.me.next);
-  $("nightTitle").textContent = ringing
-    ? "Good morning."
-    : nightAt
-      ? "Smooch alarm armed"
-      : "Use Smooch as your alarm";
-  $("nightInfo").textContent = ringing
-    ? "Pick up to stop the chime and hear your note."
-    : nightAt
-      ? "Set for " +
-        pretty(nightAt) +
-        ". " +
-        (screenLock && !screenLock.released
-          ? "Smooch is keeping the screen awake."
-          : "Keep the screen awake and Smooch visible.")
-      : "Arm it before bed and leave Smooch open with the screen on. Locking the phone or closing the app can silence the alarm.";
-  $("nightButton").textContent = ringing
-    ? "Pick up"
-    : nightAt
-      ? "Disarm"
-      : "Arm Smooch";
-}
-async function keepScreenAwake() {
-  if (
-    !nightAt ||
-    document.hidden ||
-    (screenLock && !screenLock.released) ||
-    !navigator.wakeLock
-  )
-    return;
-  try {
-    const lock = await navigator.wakeLock.request("screen");
-    if (!nightAt) {
-      await lock.release();
-      return;
-    }
-    screenLock = lock;
-    lock.addEventListener("release", showNightStatus, { once: true });
-  } catch {
-    /* Some devices require the user to keep the screen awake manually. */
-  }
-  showNightStatus();
-}
-function ringAtWakeTime() {
-  if (!nightAt || ringing) return;
-  ringing = true;
-  nightPlayer.loop = true;
-  nightPlayer.currentTime = 0;
-  nightPlayer
-    .play()
-    .catch(() =>
-      announce("Your alarm is due. Audio playback was interrupted."),
-    );
-  if ($("settings").open) $("settings").close();
-  showNightStatus();
-}
-function scheduleNight(at) {
-  clearTimeout(nightTimer);
-  nightAt = at;
-  nightTimer = setTimeout(ringAtWakeTime, Math.max(0, at - Date.now()));
-}
-function endNight() {
-  clearTimeout(nightTimer);
-  nightAt = null;
-  ringing = false;
-  nightPlayer.loop = false;
-  nightPlayer.pause();
-  screenLock?.release().catch(() => {});
-  screenLock = null;
-  showNightStatus();
-}
-$("nightButton").onclick = async () => {
-  if (ringing) {
-    pickedUpAt = nightAt;
-    endNight();
-    view = "home";
-    render();
-    if (incomingURL && state.me.turn?.at === pickedUpAt) {
-      pickedUpAt = null;
-      wakePlayer.play().catch(() => announce("Tap play to hear your note."));
-    }
-  } else if (nightAt) {
-    endNight();
-  } else if (state.me.next) {
-    const at = state.me.next;
-    // Starting playback on this tap enables the next play on browsers with autoplay restrictions.
-    try {
-      nightPlayer.currentTime = 0;
-      await nightPlayer.play();
-      scheduleNight(at);
-      showNightStatus();
-      await keepScreenAwake();
-    } catch {
-      announce("Unable to arm audio. Tap Arm Smooch to try again.");
-    }
-  }
-};
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && nightAt) {
-    if (Date.now() >= nightAt) ringAtWakeTime();
-    keepScreenAwake();
-  }
-});
 function clearDraft() {
   if (mediaURL) URL.revokeObjectURL(mediaURL);
   mediaURL = null;
@@ -189,7 +78,7 @@ function setState(s) {
     state?.me?.turn?.id !== s.me.turn?.id || state?.me?.id !== s.me.id;
   if (changed) {
     cancelCue();
-    clearDraft();
+    if (!composingBackup) clearDraft();
     seenTurn = null;
     wakePlayer.pause();
     wakePlayer.removeAttribute("src");
@@ -200,31 +89,7 @@ function setState(s) {
     incomingURL = null;
   }
   state = s;
-  if (nightAt && !ringing) {
-    if (s.me.turn?.at === nightAt) ringAtWakeTime();
-    else if (s.me.next && s.me.next !== nightAt) scheduleNight(s.me.next);
-    else if (!s.me.next) endNight();
-  }
-  showNightStatus();
   if (auth.member !== s.me.id) persist({ ...auth, member: s.me.id });
-  const key = s.to
-    ? [s.me.turn.id, s.me.mood, s.to.id, s.to.mood].join("/")
-    : null;
-  if (key !== tailoredKey) {
-    tailoredKey = key;
-    tailored = null;
-    promptIndex = 0;
-    if (key && !s.me.turn?.opening)
-      api("prompt", { turn: s.me.turn.id, to: s.to.id })
-        .then(({ question }) => {
-          if (tailoredKey !== key || !question) return;
-          tailored = question;
-          const quote = document.querySelector(".quote");
-          if (quote && !recording && !preparing && !media && !promptIndex)
-            quote.textContent = question;
-        })
-        .catch(() => {});
-  }
   render();
   if (!s.me.turn?.opening && s.me.turn?.id && seenTurn !== s.me.turn.id) {
     seenTurn = s.me.turn.id;
@@ -257,18 +122,22 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 function receiverCard() {
-  const to = state.to;
+  const to = composingBackup
+    ? { id: "backup", next: null, prompts: backupLines }
+    : state.to;
   if (!to)
     return '<section class="card personal"><h2>Waiting for a friend’s alarm</h2><p>Your turn stays open. A friend can set their next wake-up in the circle.</p></section>';
-  const questions = tailored ? [tailored, ...to.prompts] : to.prompts;
+  const questions = to.prompts;
   const changed =
     draftFor && (draftFor.id !== to.id || draftFor.next !== to.next);
   return (
-    '<section class="card personal"><div class="eyebrow">Pass it on</div><h2>Record for ' +
-    esc(to.name) +
-    "</h2><p>Wants to wake up feeling <strong>" +
-    esc(to.mood === "A riddle" ? "puzzled" : to.mood.toLowerCase()) +
-    '</strong>.</p><blockquote class="quote">' +
+    '<section class="card personal"><div class="eyebrow">' +
+    (composingBackup ? "Backup wake-up" : "Pass it on") +
+    "</div><h2>" +
+    (composingBackup
+      ? "For a friend who needs a note"
+      : "Record for " + esc(to.name)) +
+    '</h2><p>Read this line, or just say good morning.</p><blockquote class="quote">' +
     esc(questions[promptIndex % questions.length]) +
     '</blockquote><button class="textbtn" data-do="prompt">Another prompt</button><div class="actions">' +
     (media
@@ -276,20 +145,27 @@ function receiverCard() {
         mediaURL +
         '"></audio><button class="primary" data-do="send" ' +
         (changed ? "disabled" : "") +
-        ">Send to " +
-        esc(to.name) +
+        ">" +
+        (composingBackup ? "Save backup" : "Send to " + esc(to.name)) +
         '</button><button class="quiet" data-do="discard">Record again</button>'
       : '<button class="record" data-do="' +
         (recording ? "stop" : "record") +
         '">' +
         (recording ? "■ &nbsp; Stop recording" : "● &nbsp; Record a note") +
         "</button>") +
-    (!state.demo && !state.me.turn.opening && !recording && !media
+    (!composingBackup &&
+    !state.demo &&
+    !state.me.turn?.opening &&
+    !recording &&
+    !media
       ? '<button class="quiet" data-do="' +
         (cueTimer ? "cancelcue" : "cue") +
         '">' +
         (cueTimer ? "Cancel countdown" : "Record after 20 seconds") +
         "</button>"
+      : "") +
+    (composingBackup && !recording
+      ? '<button class="quiet" data-do="cancelbackup">Cancel</button>'
       : "") +
     "</div>" +
     (changed
@@ -334,7 +210,9 @@ function home() {
     (incoming?.sample
       ? "A narrated example to start your rehearsal."
       : incoming
-        ? "Your friend left you a voice note."
+        ? incoming.backup
+          ? "Your friend saved this hello for a morning like this."
+          : "Your friend left you a voice note."
         : "Your turn is here. You can start the circle with the first note.") +
     "</p>" +
     (incoming
@@ -344,6 +222,21 @@ function home() {
       : '<button class="quiet" data-do="chime">Play chime</button>') +
     "</section>";
   const rehearsal = state.demo;
+  const backupCard = state.demo
+    ? ""
+    : '<section class="card personal"><h2>Backup wake-up</h2><p>' +
+      (m.hasBackup
+        ? "Your note is ready for a friend who wakes up without one."
+        : 'Leave a short hello for a friend who wakes up without a note.</p><button class="primary" data-do="startbackup">Record a backup</button>') +
+      (m.hasBackup ? "</p>" : "") +
+      "</section>";
+  const turnInfo =
+    m.next && !rehearsal
+      ? "<p>Your regular recording turn starts after your " +
+        esc(pretty(m.next)) +
+        " alarm.</p>"
+      : "";
+
   const standby =
     '<section class="card personal"><div class="eyebrow">Wake-up mood</div><h2>' +
     esc(m.mood) +
@@ -354,7 +247,7 @@ function home() {
     "</h2><p>" +
     (rehearsal
       ? "Jump to the next alarm and take that friend’s turn."
-      : "Preview the chime you will hear at your Smooch alarm time.") +
+      : "For this web trial, set your phone’s Clock to your Smooch time. When it rings, open Smooch for your note.") +
     '</p><button class="primary" data-do="' +
     (rehearsal ? "advance" : "arm") +
     '">' +
@@ -370,13 +263,18 @@ function home() {
     esc(m.name) +
     ".</h1>" +
     hero +
+    (!turn ? turnInfo : "") +
     '<div class="split">' +
-    (turn
-      ? (turn.opening ? "" : arrival) + receiverCard()
-      : standby +
-        (state.canSeed
-          ? '<section class="card"><h2>Tonight’s first note</h2><p>Leave a wake-up for whoever rings first tomorrow.</p><button class="quiet" data-do="seed">Leave the opening note</button></section>'
-          : "")) +
+    (composingBackup
+      ? receiverCard()
+      : (turn
+          ? (turn.opening ? "" : arrival) + receiverCard()
+          : backupCard +
+            standby +
+            (state.canSeed
+              ? '<section class="card"><h2>Tonight’s first note</h2><p>Leave a wake-up for whoever rings first tomorrow.</p><button class="quiet" data-do="seed">Leave the opening note</button></section>'
+              : "")) +
+        (turn && !media && !recording && !preparing ? backupCard : "")) +
     "</div>"
   );
 }
@@ -464,8 +362,7 @@ async function loadNote(turn) {
   if (rev !== revision) return;
   incomingURL = URL.createObjectURL(blob);
   wakePlayer.src = incomingURL;
-  if ((armed && state.demo) || pickedUpAt === turn.at) {
-    pickedUpAt = null;
+  if (armed && state.demo) {
     try {
       await wakePlayer.play();
     } catch {
@@ -576,7 +473,9 @@ async function record() {
     ].find((x) => MediaRecorder.isTypeSupported(x));
     recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     const chunks = [];
-    draftFor = { id: state.to.id, next: state.to.next };
+    draftFor = composingBackup
+      ? { id: "backup", next: null }
+      : { id: state.to.id, next: state.to.next };
     recorder.ondataavailable = (e) => {
       if (e.data.size) chunks.push(e.data);
     };
@@ -625,6 +524,14 @@ $("app").onclick = async (e) => {
   pending = true;
   try {
     switch (a) {
+      case "startbackup":
+      case "cancelbackup":
+        cancelCue();
+        clearDraft();
+        promptIndex = 0;
+        composingBackup = a === "startbackup";
+        render();
+        break;
       case "seed":
         setState(await api("seed"));
         break;
@@ -710,6 +617,17 @@ $("app").onclick = async (e) => {
         render();
         break;
       case "send": {
+        if (composingBackup) {
+          const fresh = await api("backup", {
+            mime: media.type,
+            audio: await toBase64(media),
+          });
+          composingBackup = false;
+          clearDraft();
+          setState(fresh);
+          announce("Backup saved for your circle.");
+          break;
+        }
         const name = state.to.name;
         setState(
           await api("send", {
