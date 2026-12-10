@@ -68,6 +68,7 @@ function setState(s) {
   const changed =
     state?.me?.turn?.id !== s.me.turn?.id || state?.me?.id !== s.me.id;
   if (changed) {
+    cancelCue();
     clearDraft();
     seenTurn = null;
     wakePlayer.pause();
@@ -118,6 +119,17 @@ const waveform =
     .map((h) => '<i style="height:' + h + 'px"></i>')
     .join("") +
   "</span>";
+let cueTimer = null;
+function cancelCue() {
+  clearInterval(cueTimer);
+  cueTimer = null;
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && cueTimer) {
+    cancelCue();
+    render();
+  }
+});
 function receiverCard() {
   const to = state.to;
   if (!to)
@@ -146,6 +158,13 @@ function receiverCard() {
         '">' +
         (recording ? "■ &nbsp; Stop recording" : "● &nbsp; Record a note") +
         "</button>") +
+    (!state.demo && !state.me.turn.opening && !recording && !media
+      ? '<button class="quiet" data-do="' +
+        (cueTimer ? "cancelcue" : "cue") +
+        '">' +
+        (cueTimer ? "Cancel countdown" : "Record after 20 seconds") +
+        "</button>"
+      : "") +
     "</div>" +
     (changed
       ? "<p>The next alarm changed. Record a fresh note for this friend.</p>"
@@ -390,6 +409,7 @@ $("settingsForm").onsubmit = async (e) => {
   }
 };
 function navigate(v) {
+  cancelCue();
   if (!state) return;
   if (recording || preparing) {
     announce("Finish your recording first.");
@@ -410,8 +430,8 @@ async function record() {
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const mime = [
-      "audio/webm;codecs=opus",
       "audio/mp4",
+      "audio/webm;codecs=opus",
       "audio/webm",
       "audio/ogg;codecs=opus",
     ].find((x) => MediaRecorder.isTypeSupported(x));
@@ -470,6 +490,7 @@ $("app").onclick = async (e) => {
         setState(await api("seed"));
         break;
       case "edit":
+        cancelCue();
         openSettings();
         break;
       case "arm":
@@ -486,7 +507,55 @@ $("app").onclick = async (e) => {
         promptIndex++;
         render();
         break;
+      case "cue": {
+        // Request microphone access on the tap so a permission prompt cannot obscure the cue.
+        const permission = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+        });
+        permission.getTracks().forEach((track) => track.stop());
+        await enable();
+        wakePlayer.pause();
+        const recipient = state.to.id,
+          turn = state.me.turn.id,
+          due = Date.now() + 20000;
+        const update = async () => {
+          if (
+            view !== "home" ||
+            document.hidden ||
+            state.to?.id !== recipient ||
+            state.me.turn?.id !== turn
+          ) {
+            cancelCue();
+            render();
+            return;
+          }
+          const seconds = Math.ceil((due - Date.now()) / 1000);
+          if (seconds > 0) {
+            if ($("recStatus"))
+              $("recStatus").textContent =
+                "Recording begins in " + seconds + " seconds.";
+            return;
+          }
+          cancelCue();
+          chime();
+          try {
+            await record();
+          } catch (e) {
+            render();
+            announce(e.message);
+          }
+        };
+        cueTimer = setInterval(update, 250);
+        render();
+        await update();
+        break;
+      }
+      case "cancelcue":
+        cancelCue();
+        render();
+        break;
       case "record":
+        cancelCue();
         await record();
         break;
       case "stop":
