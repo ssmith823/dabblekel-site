@@ -54,6 +54,11 @@ function persist(a) {
   auth = a;
   localStorage.setItem(scope, JSON.stringify(a));
 }
+const chimePlayer = new Audio("./chime.mp3");
+chimePlayer.controls = true;
+chimePlayer.preload = "auto";
+chimePlayer.setAttribute("aria-label", "Alarm chime preview");
+let showChimePlayer = false;
 const wakePlayer = new Audio();
 wakePlayer.id = "incoming";
 wakePlayer.controls = true;
@@ -224,11 +229,7 @@ function home() {
     '</h2><p>Your friend gets a recording prompt inspired by your choice.</p><button class="quiet" data-do="edit">Change mood</button></section><section class="card"><div class="eyebrow">' +
     (rehearsal ? "Three-person rehearsal" : "Phone alarm") +
     "</div><h2>" +
-    (rehearsal
-      ? "Try a morning"
-      : armed
-        ? "Sound is enabled"
-        : "Set your phone’s Clock") +
+    (rehearsal ? "Try a morning" : "Set your phone’s Clock") +
     "</h2><p>" +
     (rehearsal
       ? "Jump to the next alarm and take that friend’s turn."
@@ -236,7 +237,7 @@ function home() {
     '</p><button class="primary" data-do="' +
     (rehearsal ? "advance" : "arm") +
     '">' +
-    (rehearsal ? "Wake next friend →" : armed ? "Test sound" : "Enable sound") +
+    (rehearsal ? "Wake next friend →" : "Test sound") +
     "</button></section>";
   return (
     '<div class="eyebrow">' +
@@ -312,12 +313,28 @@ function render() {
     slot.replaceWith(wakePlayer);
     if (playing) wakePlayer.play().catch(() => {});
   } else wakePlayer.pause();
+  if (showChimePlayer) attachChimePlayer();
+}
+function attachChimePlayer() {
+  const button = document.querySelector('[data-do="arm"], [data-do="chime"]');
+  if (button && button.nextElementSibling !== chimePlayer)
+    button.after(chimePlayer);
+}
+function playAlarmChime() {
+  chimePlayer.currentTime = 0;
+  return chimePlayer.play();
 }
 async function loadNote(turn) {
   const rev = revision;
   const note = turn.note;
   if (!note) {
-    if (armed) chime();
+    if (armed) {
+      try {
+        await playAlarmChime();
+      } catch {
+        announce("Tap Play chime to hear your alarm.");
+      }
+    }
     return;
   }
   const blob = note.sample
@@ -334,7 +351,7 @@ async function loadNote(turn) {
     }
   }
 }
-function chime() {
+function playRecordingCue() {
   for (const [i, hz] of [523.25, 659.25, 783.99].entries()) {
     const oscillator = sound.createOscillator(),
       gain = sound.createGain(),
@@ -495,9 +512,14 @@ $("app").onclick = async (e) => {
         break;
       case "arm":
       case "chime":
-        await enable();
-        chime();
-        render();
+        showChimePlayer = true;
+        attachChimePlayer();
+        try {
+          await playAlarmChime();
+          armed = true;
+        } catch {
+          announce("Tap play on the audio control to hear the chime.");
+        }
         break;
       case "advance":
         await enable();
@@ -537,7 +559,7 @@ $("app").onclick = async (e) => {
             return;
           }
           cancelCue();
-          chime();
+          playRecordingCue();
           try {
             await record();
           } catch (e) {
