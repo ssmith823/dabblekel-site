@@ -63,6 +63,121 @@ const wakePlayer = new Audio();
 wakePlayer.id = "incoming";
 wakePlayer.controls = true;
 wakePlayer.setAttribute("aria-label", "Incoming voice note");
+// Keep the same media element from the bedtime tap through the scheduled ring.
+const nightPlayer = new Audio("./chime.mp3");
+nightPlayer.preload = "auto";
+let nightAt = null,
+  nightTimer = null,
+  ringing = false,
+  screenLock = null,
+  pickedUpAt = null;
+
+function showNightStatus() {
+  if (!state || state.demo) return;
+  const panel = $("nightAlarm");
+  panel.hidden = !(ringing || state.me.next);
+  $("nightTitle").textContent = ringing
+    ? "Good morning."
+    : nightAt
+      ? "Smooch alarm armed"
+      : "Use Smooch as your alarm";
+  $("nightInfo").textContent = ringing
+    ? "Pick up to stop the chime and hear your note."
+    : nightAt
+      ? "Set for " +
+        pretty(nightAt) +
+        ". " +
+        (screenLock && !screenLock.released
+          ? "Smooch is keeping the screen awake."
+          : "Keep the screen awake and Smooch visible.")
+      : "Arm it before bed and leave Smooch open with the screen on. Locking the phone or closing the app can silence the alarm.";
+  $("nightButton").textContent = ringing
+    ? "Pick up"
+    : nightAt
+      ? "Disarm"
+      : "Arm Smooch";
+}
+async function keepScreenAwake() {
+  if (
+    !nightAt ||
+    document.hidden ||
+    (screenLock && !screenLock.released) ||
+    !navigator.wakeLock
+  )
+    return;
+  try {
+    const lock = await navigator.wakeLock.request("screen");
+    if (!nightAt) {
+      await lock.release();
+      return;
+    }
+    screenLock = lock;
+    lock.addEventListener("release", showNightStatus, { once: true });
+  } catch {
+    /* Some devices require the user to keep the screen awake manually. */
+  }
+  showNightStatus();
+}
+function ringAtWakeTime() {
+  if (!nightAt || ringing) return;
+  ringing = true;
+  nightPlayer.loop = true;
+  nightPlayer.currentTime = 0;
+  nightPlayer
+    .play()
+    .catch(() =>
+      announce("Your alarm is due. Audio playback was interrupted."),
+    );
+  if ($("settings").open) $("settings").close();
+  showNightStatus();
+}
+function scheduleNight(at) {
+  clearTimeout(nightTimer);
+  nightAt = at;
+  nightTimer = setTimeout(ringAtWakeTime, Math.max(0, at - Date.now()));
+}
+function endNight() {
+  clearTimeout(nightTimer);
+  nightAt = null;
+  ringing = false;
+  nightPlayer.loop = false;
+  nightPlayer.pause();
+  screenLock?.release().catch(() => {});
+  screenLock = null;
+  showNightStatus();
+}
+$("nightButton").onclick = async () => {
+  if (ringing) {
+    pickedUpAt = nightAt;
+    endNight();
+    view = "home";
+    render();
+    if (incomingURL && state.me.turn?.at === pickedUpAt) {
+      pickedUpAt = null;
+      wakePlayer.play().catch(() => announce("Tap play to hear your note."));
+    }
+  } else if (nightAt) {
+    endNight();
+  } else if (state.me.next) {
+    const at = state.me.next;
+    // Starting playback on this tap enables the next play on browsers with autoplay restrictions.
+    try {
+      nightPlayer.currentTime = 0;
+      await nightPlayer.play();
+      scheduleNight(at);
+      showNightStatus();
+      await keepScreenAwake();
+    } catch {
+      announce("Unable to arm audio. Tap Arm Smooch to try again.");
+    }
+  }
+};
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && nightAt) {
+    if (Date.now() >= nightAt) ringAtWakeTime();
+    keepScreenAwake();
+  }
+});
 function clearDraft() {
   if (mediaURL) URL.revokeObjectURL(mediaURL);
   mediaURL = null;
@@ -85,6 +200,12 @@ function setState(s) {
     incomingURL = null;
   }
   state = s;
+  if (nightAt && !ringing) {
+    if (s.me.turn?.at === nightAt) ringAtWakeTime();
+    else if (s.me.next && s.me.next !== nightAt) scheduleNight(s.me.next);
+    else if (!s.me.next) endNight();
+  }
+  showNightStatus();
   if (auth.member !== s.me.id) persist({ ...auth, member: s.me.id });
   const key = s.to
     ? [s.me.turn.id, s.me.mood, s.to.id, s.to.mood].join("/")
@@ -227,13 +348,13 @@ function home() {
     '<section class="card personal"><div class="eyebrow">Wake-up mood</div><h2>' +
     esc(m.mood) +
     '</h2><p>Your friend gets a recording prompt inspired by your choice.</p><button class="quiet" data-do="edit">Change mood</button></section><section class="card"><div class="eyebrow">' +
-    (rehearsal ? "Three-person rehearsal" : "Phone alarm") +
+    (rehearsal ? "Three-person rehearsal" : "Alarm sound") +
     "</div><h2>" +
-    (rehearsal ? "Try a morning" : "Set your phone’s Clock") +
+    (rehearsal ? "Try a morning" : "Smooch chime") +
     "</h2><p>" +
     (rehearsal
       ? "Jump to the next alarm and take that friend’s turn."
-      : "Set your normal phone alarm for this time. When it rings, open Smooch to hear your note and record for the next friend.") +
+      : "Preview the chime you will hear at your Smooch alarm time.") +
     '</p><button class="primary" data-do="' +
     (rehearsal ? "advance" : "arm") +
     '">' +
@@ -328,7 +449,7 @@ async function loadNote(turn) {
   const rev = revision;
   const note = turn.note;
   if (!note) {
-    if (armed) {
+    if (armed && state.demo) {
       try {
         await playAlarmChime();
       } catch {
@@ -343,7 +464,8 @@ async function loadNote(turn) {
   if (rev !== revision) return;
   incomingURL = URL.createObjectURL(blob);
   wakePlayer.src = incomingURL;
-  if (armed) {
+  if ((armed && state.demo) || pickedUpAt === turn.at) {
+    pickedUpAt = null;
     try {
       await wakePlayer.play();
     } catch {
