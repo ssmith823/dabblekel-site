@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#f8f5ed" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="smooch-api" content="https://smooch.dabbleloft.com/api/" />
+    <title>Smooch · Voice alarm</title>
+    <link rel="icon" href="./icon-192.png" />
+    <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="./" aria-label="Smooch home"
+        ><i class="soundmark" aria-hidden="true"><b></b><b></b><b></b><b></b></i
+        >smooch</a
+      >
+      <nav aria-label="Main">
+        <button id="homeTab" class="on">My alarm</button
+        ><button id="circleTab">Circle</button>
+      </nav>
+    </header>
+    <main id="app" aria-live="polite"><p>Opening your alarm…</p></main>
+    <details class="install-help">
+      <summary>Install on your phone</summary>
+      <p>
+        iPhone: open this page in Safari, tap Share, then Add to Home Screen. On
+        Android, choose Install app or Add to Home screen from Chrome’s menu.
+      </p>
+      <p>
+        Open Smooch from its icon. Paste your personal invite if your circle
+        hasn’t opened. Set the same wake-up time in Smooch and your phone’s
+        Clock.
+      </p>
+    </details>
+    <p id="notice" role="status" hidden></p>
+    <dialog id="settings">
+      <form id="settingsForm">
+        <div class="row">
+          <h2>Set your alarm</h2>
+          <button
+            class="icon"
+            type="button"
+            id="closeSettings"
+            aria-label="Close"
+          >
+            ×
+          </button>
+        </div>
+        <label
+          >Your name<input
+            id="personName"
+            required
+            maxlength="40"
+            autocomplete="given-name" /></label
+        ><label
+          >Wake-up time<input id="alarmTime" type="time" required
+        /></label>
+        <label class="check"
+          ><input type="checkbox" id="repeat" /> Repeat every morning</label
+        >
+        <fieldset>
+          <legend>How do you want to wake up?</legend>
+          <div class="moods" id="moodOptions"></div>
+        </fieldset>
+        <button class="primary" type="submit">Save alarm</button>
+      </form>
+    </dialog>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
